@@ -1,0 +1,107 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 인증 확인 헬퍼 함수
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // 작성자 확인
+    function isAuthor(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // 관리자 확인 (커스텀 클레임 활용) - 실제 구현시 커스텀 클레임 설정 필요
+    function isAdmin() {
+      // For simplified demo/MVP without custom claims setup script, 
+      // we might check a 'users' document field, but custom claims are more secure.
+      // Assuming custom claim 'admin' is set or checking specific UID for now if needed.
+      return isAuthenticated() && request.auth.token.admin == true;
+    }
+
+    // ============================================
+    // 관리게시판 (management_notices)
+    // ============================================
+    match /management_notices/{noticeId} {
+      // 읽기: 인증된 사용자만
+      allow read: if isAuthenticated();
+
+      // 생성: 관리자만
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasAll(['title', 'content', 'authorId', 'createdAt', 'isPinned'])
+        && request.resource.data.createdAt == request.time;
+
+      // 수정: 관리자만 (삭제는 명시적으로 금지 - 없음)
+      allow update: if isAdmin()
+        && (!request.resource.data.keys().hasAny(['deleted']) || !resource.data.deleted);
+
+      // 삭제: 절대 허용하지 않음 (영구 보존 정책)
+      allow delete: if false;
+    }
+
+    // ============================================
+    // 관리게시판 댓글 (management_comments)
+    // ============================================
+    match /management_comments/{commentId} {
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated()
+        && request.resource.data.keys().hasAll(['noticeId', 'content', 'authorId', 'createdAt'])
+        && request.resource.data.noticeId == noticeId;
+
+      // 수정: 작성자만 (24시간 이내)
+      allow update: if isAuthor(resource.data.authorId)
+        && request.time < resource.data.createdAt + duration.value(24, "h");
+
+      allow delete: if false;
+    }
+
+    // ============================================
+    // 나눔게시판 (marketplace_items)
+    // ============================================
+    match /marketplace_items/{itemId} {
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated()
+        && request.resource.data.keys().hasAll([
+          'title', 'description', 'images', 'status', 
+          'authorId', 'authorName', 'createdAt', 'isEdited'
+        ])
+        && request.resource.data.status in ['available', 'reserved']
+        && request.resource.data.createdAt == request.time;
+
+      // 수정: 작성자만 (상태 변경 및 내용 수정 가능)
+      allow update: if isAuthor(resource.data.authorId)
+        // 삭제 플래그 추가 금지
+        && (!request.resource.data.keys().hasAny(['deleted']) || !resource.data.deleted)
+        // 생성일은 변경 불가
+        && request.resource.data.createdAt == resource.data.createdAt;
+
+      // 삭제: 절대 불가
+      allow delete: if false;
+    }
+
+    // ============================================
+    // 나눔게시판 댓글 (marketplace_comments)
+    // ============================================
+    match /marketplace_comments/{commentId} {
+      allow read: if isAuthenticated();
+
+      allow create: if isAuthenticated()
+        && request.resource.data.keys().hasAll(['itemId', 'content', 'authorId', 'createdAt']);
+
+      allow update: if isAuthor(resource.data.authorId);
+
+      allow delete: if false;
+    }
+
+    // ============================================
+    // 사용자 프로필 (users)
+    // ============================================
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthor(userId);
+    }
+  }
+}
